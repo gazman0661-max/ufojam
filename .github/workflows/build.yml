@@ -15,7 +15,7 @@ defaults:
 env:
   # "latest" = Godot'un son kararlı sürümü (Play şu an targetSdk 36 istiyor; 4.3 bunu karşılamaz).
   # Sabitlemek istersen: GODOT_VERSION: 4.7.2-stable
-  GODOT_VERSION: latest
+  GODOT_VERSION: 4.7.2-stable
   # Eklenti zip linkini elle vermek istersen doldur; boşsa en son sürüm GitHub'dan çekilir.
   IAPP_URL: ""
   ANDROID_PACKAGE: ${{ vars.ANDROID_PACKAGE }}
@@ -91,6 +91,17 @@ jobs:
             echo "$GODOT_TPL_DIR" > android/.build_version
             touch android/build/.gdignore
           fi
+
+      - name: LevelPlay + Firebase Java dosyalarını şablona kopyala (export eklentisine güvenme)
+        run: |
+          set -euo pipefail
+          G=$(find android/build -type f -name 'GodotApp.*' -path '*com/godot/game*' | head -n1 || true)
+          if [ -n "$G" ]; then ROOT="${G%/com/godot/game/*}"; else ROOT="android/build/src"; fi
+          echo "Kaynak kök klasörü: $ROOT"
+          mkdir -p "$ROOT/com/ufobus/ads"
+          cp addons/LevelPlayAds/android_src/com/ufobus/ads/*.java "$ROOT/com/ufobus/ads/"
+          ls -la "$ROOT/com/ufobus/ads/"
+          [ -f firebase/google-services.json ] && echo "Firebase: google-services.json VAR" || echo "::warning::firebase/google-services.json yok: Firebase olayları gönderilmez"
 
       - name: Portre "zorunlu donanım" uyarısını engelle (screen.portrait -> required=false)
         run: |
@@ -169,6 +180,13 @@ jobs:
           fi
           grep -E "^version/(code|name)=" export_presets.cfg
 
+      - name: Play Games eklentisini hazırla (indir + etkinleştir + game_id yaz)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PGS_GAME_ID: ${{ vars.PGS_GAME_ID }}
+          PGS_URL: ${{ vars.PGS_URL }}
+        run: python3 ci/prepare_pgs.py
+
       - name: Debug keystore üret (sadece debug APK için, release'e dokunmaz)
         run: |
           keytool -genkeypair -v -keystore "$RUNNER_TEMP/debug.keystore" \
@@ -188,8 +206,38 @@ jobs:
           mkdir -p build
           sed -i 's|^package/signed=.*|package/signed=true|' export_presets.cfg
           sed -i 's|^gradle_build/export_format=.*|gradle_build/export_format=0|' export_presets.cfg
-          godot --headless --path . --export-debug "Android" "$PWD/build/ufo_bus_jam-debug.apk"
+          set -o pipefail
+          godot --headless --path . --export-debug "Android" "$PWD/build/ufo_bus_jam-debug.apk" 2>&1 | tee build/export_debug.log
           test -f build/ufo_bus_jam-debug.apk || { echo "::error::APK oluşmadı, Godot loglarına bak."; exit 1; }
+
+      - name: LevelPlay / Firebase APK'ya girmiş mi kontrol et
+        run: |
+          grep -i "levelplay" build/export_debug.log || echo "::warning::Export logunda LevelPlayAds satırı yok -> eklenti çalışmamış olabilir"
+          python3 - <<'PY'
+          import json, os, zipfile
+          z = zipfile.ZipFile("build/ufo_bus_jam-debug.apk")
+          man = z.read("AndroidManifest.xml")
+          def has(blob, s):
+              return s.encode() in blob or s.encode("utf-16le") in blob
+          dex = [z.read(n) for n in z.namelist() if n.endswith(".dex")]
+          def in_dex(s):
+              return any(s.encode() in d for d in dex)
+          ok_man = has(man, "LevelPlayAds") and has(man, "UfoFirebase")
+          ok_ads = in_dex("com/ufobus/ads/LevelPlayAdsPlugin")
+          ok_fb = in_dex("com/ufobus/ads/FirebaseBridgePlugin") and in_dex("com/google/firebase/analytics/FirebaseAnalytics")
+          print("Manifest'te eklenti kayıtları :", "VAR" if ok_man else "YOK")
+          print("DEX'te LevelPlay köprüsü      :", "VAR" if ok_ads else "YOK")
+          print("DEX'te Firebase köprüsü + SDK :", "VAR" if ok_fb else "YOK")
+          print("DEX'te LevelPlay GDPR sınıfı  :", "VAR" if in_dex("com/unity3d/mediation/LevelPlayPrivacySettings") else "YOK")
+          if not (ok_man and ok_ads and ok_fb):
+              print("::error::LevelPlay/Firebase eklentisi APK'ya girmemiş (oyun demo modunda kalır)")
+          if os.path.exists("firebase/google-services.json"):
+              app_id = json.load(open("firebase/google-services.json"))["client"][0]["client_info"]["mobilesdk_app_id"]
+              arsc = z.read("resources.arsc")
+              print("Firebase app id resources'ta  :", "VAR" if has(arsc, app_id) else "YOK")
+              if not has(arsc, app_id):
+                  print("::warning::Firebase değerleri APK'ya girmemiş (firebase_google_services.xml)")
+          PY
 
       - name: Release AAB üret (İMZASIZ, imzayı sen atacaksın)
         run: |
@@ -205,4 +253,3 @@ jobs:
           path: |
             game/build/ufo_bus_jam-debug.apk
             game/build/ufo_bus_jam-release-unsigned.aab
-            
