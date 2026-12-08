@@ -171,6 +171,13 @@ jobs:
             sed -i 's|^gradle_build/use_gradle_build=.*|gradle_build/use_gradle_build=true|' export_presets.cfg
             sed -i 's|^gradle_build/export_format=.*|gradle_build/export_format=1|' export_presets.cfg
           fi
+          # Titreşim izni her durumda açık olsun
+          if grep -q '^permissions/vibrate=' export_presets.cfg; then
+            sed -i 's|^permissions/vibrate=.*|permissions/vibrate=true|' export_presets.cfg
+          else
+            sed -i 's|^permissions/internet=.*|&\npermissions/vibrate=true|' export_presets.cfg
+          fi
+          grep '^permissions/vibrate=' export_presets.cfg || { echo "::error::permissions/vibrate eklenemedi"; exit 1; }
           if [ -n "$ANDROID_PACKAGE" ]; then
             sed -i "s|^package/unique_name=.*|package/unique_name=\"$ANDROID_PACKAGE\"|" export_presets.cfg
           fi
@@ -229,6 +236,10 @@ jobs:
           print("DEX'te LevelPlay köprüsü      :", "VAR" if ok_ads else "YOK")
           print("DEX'te Firebase köprüsü + SDK :", "VAR" if ok_fb else "YOK")
           print("DEX'te LevelPlay GDPR sınıfı  :", "VAR" if in_dex("com/unity3d/mediation/LevelPlayPrivacySettings") else "YOK")
+          ok_vib = has(man, "android.permission.VIBRATE")
+          print("VIBRATE izni (titreşim)       :", "VAR" if ok_vib else "YOK")
+          if not ok_vib:
+              print("::warning::VIBRATE izni yok -> titreşim çalışmaz (export preset'e permissions/vibrate=true ekle)")
           if not (ok_man and ok_ads and ok_fb):
               print("::error::LevelPlay/Firebase eklentisi APK'ya girmemiş (oyun demo modunda kalır)")
           if os.path.exists("firebase/google-services.json"):
